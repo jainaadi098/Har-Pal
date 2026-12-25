@@ -1,7 +1,18 @@
 package com.jainaadi098.harpal.data.repository
 
+import com.jainaadi098.harpal.data.model.DailyBriefingRequest
+import com.jainaadi098.harpal.data.model.DailyBriefingResponse
+import com.jainaadi098.harpal.data.model.DocumentSummarizeRequest
+import com.jainaadi098.harpal.data.model.DocumentSummarizeResponse
 import com.jainaadi098.harpal.data.model.EmailIngestItem
 import com.jainaadi098.harpal.data.model.EmailIngestResponse
+import com.jainaadi098.harpal.data.model.EmailReplyDraftRequest
+import com.jainaadi098.harpal.data.model.EmailReplyDraftResponse
+import com.jainaadi098.harpal.data.model.EmailSummarizeResponse
+import com.jainaadi098.harpal.data.model.LiveSearchResponse
+import com.jainaadi098.harpal.data.model.NotificationPreviewPayload
+import com.jainaadi098.harpal.data.model.StoredEmail
+import com.jainaadi098.harpal.data.model.TaskCreatePayload
 import com.jainaadi098.harpal.data.model.TaskItem
 import com.jainaadi098.harpal.data.preferences.SecurePreferences
 import com.jainaadi098.harpal.data.remote.BackendApiClient
@@ -10,16 +21,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import java.util.UUID
 
 /**
- * Coordinates task data between the FastAPI/Supabase backend and an offline-safe local cache
- * so the Home dashboard and Gemini Live calls always work cleanly.
+ * Coordinates task, email, and live-search data between FastAPI/Supabase and an offline-safe
+ * local cache. Fresh installs always start empty (no pre-seeded/demo tasks).
  */
 class TaskRepository(
     private val preferences: SecurePreferences,
     private val apiClient: BackendApiClient = BackendApiClient(),
 ) {
-    private val _tasks = MutableStateFlow<List<TaskItem>>(defaultSeedTasks())
+    private val _tasks = MutableStateFlow<List<TaskItem>>(emptyList())
     val tasks: StateFlow<List<TaskItem>> = _tasks.asStateFlow()
 
     private val _isOnline = MutableStateFlow(false)
@@ -36,13 +48,80 @@ class TaskRepository(
         }
     }
 
+    suspend fun createTask(
+        title: String,
+        category: String = "Personal",
+        dueAtIso: String = Instant.now().plus(2, ChronoUnit.HOURS).toString(),
+        urgency: String = "medium",
+        summary: String = "",
+    ): TaskItem {
+        val cleanTitle = title.trim()
+        val localTemp = TaskItem(
+            id = "local-${UUID.randomUUID()}",
+            title = cleanTitle,
+            category = category,
+            dueAt = dueAtIso,
+            urgency = urgency,
+            summary = summary,
+            createdAt = Instant.now().toString(),
+            updatedAt = Instant.now().toString(),
+        )
+        _tasks.value = (_tasks.value + localTemp).sortedBy { it.dueAt }
+
+        val res = apiClient.createTask(
+            backendUrl = preferences.current.backendUrl,
+            payload = TaskCreatePayload(
+                title = cleanTitle,
+                category = category,
+                dueAt = dueAtIso,
+                urgency = urgency,
+                summary = summary,
+            ),
+        )
+        return res.onSuccess { serverTask ->
+            _isOnline.value = true
+            _tasks.value = _tasks.value.map { if (it.id == localTemp.id) serverTask else it }
+                .sortedBy { it.dueAt }
+        }.getOrDefault(localTemp)
+    }
+
+    suspend fun deleteTask(taskId: String): TaskItem? {
+        val removed = _tasks.value.firstOrNull { it.id == taskId } ?: return null
+        _tasks.value = _tasks.value.filterNot { it.id == taskId }
+        if (!taskId.startsWith("local-")) {
+            apiClient.deleteTask(preferences.current.backendUrl, taskId)
+                .onSuccess { _isOnline.value = true }
+        }
+        return removed
+    }
+
+    suspend fun restoreTask(task: TaskItem) {
+        _tasks.value = (_tasks.value + task).distinctBy { it.id }.sortedBy { it.dueAt }
+        if (!task.id.startsWith("local-")) {
+            val res = apiClient.createTask(
+                backendUrl = preferences.current.backendUrl,
+                payload = TaskCreatePayload(
+                    title = task.title,
+                    category = task.category,
+                    dueAt = task.dueAt,
+                    urgency = task.urgency,
+                    summary = task.summary,
+                ),
+            )
+            res.onSuccess { serverTask ->
+                _isOnline.value = true
+                _tasks.value = _tasks.value.map { if (it.id == task.id) serverTask else it }
+                    .sortedBy { it.dueAt }
+            }
+        }
+    }
+
     suspend fun markTaskDone(taskId: String): Boolean {
         val existing = _tasks.value
-        val updatedLocal = existing.map {
+        _tasks.value = existing.map {
             if (it.id == taskId) it.copy(isCompleted = true, completedAt = Instant.now().toString())
             else it
         }
-        _tasks.value = updatedLocal
 
         val res = apiClient.markTaskDone(preferences.current.backendUrl, taskId)
         res.onSuccess { serverTask ->
@@ -86,6 +165,11 @@ class TaskRepository(
             .onSuccess { _isOnline.value = true }
     }
 
+    suspend fun listEmails(limit: Int = 50): Result<List<StoredEmail>> {
+        return apiClient.listEmails(preferences.current.backendUrl, limit)
+            .onSuccess { _isOnline.value = true }
+    }
+
     suspend fun ingestEmails(emails: List<EmailIngestItem>): Result<EmailIngestResponse> {
         val currentSettings = preferences.current
         return apiClient.ingestEmails(
@@ -96,9 +180,88 @@ class TaskRepository(
             _isOnline.value = true
             if (response.extractedTasks.isNotEmpty()) {
                 val merged = (_tasks.value + response.extractedTasks).distinctBy { it.id }
-                _tasks.value = merged
+                _tasks.value = merged.sortedBy { it.dueAt }
             }
         }
+    }
+
+    suspend fun summarizeEmails(emails: List<EmailIngestItem>): Result<EmailSummarizeResponse> {
+        val currentSettings = preferences.current
+        return apiClient.summarizeEmails(
+            backendUrl = currentSettings.backendUrl,
+            geminiApiKey = currentSettings.geminiApiKey,
+            emails = emails,
+            language = currentSettings.language.label,
+        ).onSuccess { _isOnline.value = true }
+    }
+
+    suspend fun draftEmailReply(
+        sender: String,
+        subject: String,
+        body: String,
+        instructions: String = "",
+    ): Result<EmailReplyDraftResponse> {
+        val currentSettings = preferences.current
+        return apiClient.draftEmailReply(
+            backendUrl = currentSettings.backendUrl,
+            geminiApiKey = currentSettings.geminiApiKey,
+            request = EmailReplyDraftRequest(
+                sender = sender,
+                subject = subject,
+                body = body,
+                instructions = instructions,
+                language = currentSettings.language.label,
+            ),
+        ).onSuccess { _isOnline.value = true }
+    }
+
+    suspend fun liveSearch(query: String): Result<LiveSearchResponse> {
+        val currentSettings = preferences.current
+        return apiClient.liveSearch(
+            backendUrl = currentSettings.backendUrl,
+            geminiApiKey = currentSettings.geminiApiKey,
+            query = query,
+            language = currentSettings.language.label,
+        ).onSuccess { _isOnline.value = true }
+    }
+
+    suspend fun generateDailyBriefing(
+        mode: String,
+        unreadNotifications: List<NotificationPreviewPayload>,
+        missedCalls: List<String> = emptyList(),
+    ): Result<DailyBriefingResponse> {
+        val currentSettings = preferences.current
+        return apiClient.generateBriefing(
+            backendUrl = currentSettings.backendUrl,
+            geminiApiKey = currentSettings.geminiApiKey,
+            request = DailyBriefingRequest(
+                mode = mode,
+                language = currentSettings.language.label,
+                assistantName = currentSettings.assistantName,
+                unreadNotifications = unreadNotifications,
+                missedCalls = missedCalls,
+            ),
+        ).onSuccess { _isOnline.value = true }
+    }
+
+    suspend fun summarizeDocument(
+        filename: String,
+        mimeType: String,
+        textContent: String = "",
+        base64Data: String? = null,
+    ): Result<DocumentSummarizeResponse> {
+        val currentSettings = preferences.current
+        return apiClient.summarizeDocument(
+            backendUrl = currentSettings.backendUrl,
+            geminiApiKey = currentSettings.geminiApiKey,
+            request = DocumentSummarizeRequest(
+                filename = filename,
+                mimeType = mimeType,
+                textContent = textContent,
+                base64Data = base64Data,
+                language = currentSettings.language.label,
+            ),
+        ).onSuccess { _isOnline.value = true }
     }
 
     fun nextPendingDeadline(): TaskItem? {
@@ -117,51 +280,5 @@ class TaskRepository(
         return pending.joinToString("\n") { task ->
             "- [id=${task.id}] ${task.title} (${task.category}, due=${task.dueAt}, urgency=${task.urgency})"
         }
-    }
-
-    private fun defaultSeedTasks(): List<TaskItem> {
-        val now = Instant.now()
-        return listOf(
-            TaskItem(
-                id = "seed-aws",
-                title = "AWS Academy Submission",
-                category = "Course",
-                dueAt = now.plus(2, ChronoUnit.HOURS).toString(),
-                urgency = "critical",
-                summary = "Submit final lab module.",
-            ),
-            TaskItem(
-                id = "seed-report",
-                title = "Project Report",
-                category = "College",
-                dueAt = now.plus(27, ChronoUnit.HOURS).toString(),
-                urgency = "high",
-                summary = "Upload formatted PDF report.",
-            ),
-            TaskItem(
-                id = "seed-hackathon",
-                title = "Register for Hackathon",
-                category = "Hackathon",
-                dueAt = now.plus(58, ChronoUnit.HOURS).toString(),
-                urgency = "high",
-                summary = "Complete team registration.",
-            ),
-            TaskItem(
-                id = "seed-dsa",
-                title = "Complete DSA Practice",
-                category = "Course",
-                dueAt = now.plus(78, ChronoUnit.HOURS).toString(),
-                urgency = "medium",
-                summary = "Solve 5 dynamic programming problems.",
-            ),
-            TaskItem(
-                id = "seed-family",
-                title = "Family Call",
-                category = "Personal",
-                dueAt = now.plus(100, ChronoUnit.HOURS).toString(),
-                urgency = "low",
-                summary = "Catch up with family.",
-            ),
-        )
     }
 }

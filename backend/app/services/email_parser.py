@@ -5,7 +5,17 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
 from app.config import Settings
-from app.models import EmailIngestItem, TaskCategory, TaskCreate, TaskUrgency
+from app.models import (
+    EmailIngestItem,
+    EmailReplyDraftRequest,
+    EmailReplyDraftResponse,
+    EmailSummarizeResponse,
+    EmailSummaryItem,
+    LanguageOption,
+    TaskCategory,
+    TaskCreate,
+    TaskUrgency,
+)
 
 VALID_CATEGORIES: set[str] = {"College", "Hackathon", "Course", "Personal", "Work"}
 VALID_URGENCIES: set[str] = {"low", "medium", "high", "critical"}
@@ -179,3 +189,187 @@ class EmailParserService:
                 summary=summary,
             )
         ]
+
+    async def summarize_emails(
+        self,
+        emails: list[EmailIngestItem],
+        language: LanguageOption = "Hinglish",
+        api_key: Optional[str] = None,
+    ) -> EmailSummarizeResponse:
+        cleaned_key = (api_key or "").strip()
+        if not cleaned_key:
+            return self._summarize_with_heuristics(
+                emails,
+                warning="Missing X-Gemini-Api-Key header; used heuristic fallback summary.",
+            )
+
+        try:
+            from google import genai
+
+            client = genai.Client(api_key=cleaned_key)
+            serialized = json.dumps(
+                [
+                    {
+                        "sender": e.sender,
+                        "subject": e.subject,
+                        "body": e.body[:2000],
+                    }
+                    for e in emails
+                ],
+                ensure_ascii=False,
+            )
+            prompt = (
+                f"You are Har Pal's email summarizer. Summarize these emails concisely in {language}.\n"
+                "Return ONLY valid JSON (no markdown fences) with this shape:\n"
+                '{"digest": "short overall unread summary", "summaries": [{"sender": "...", "subject": "...", '
+                '"summary": "1-2 sentences", "urgency": "low|medium|high|critical", "key_points": ["..."]}]}\n\n'
+                f"Emails:\n{serialized}"
+            )
+            response = client.models.generate_content(
+                model=self._settings.gemini_model,
+                contents=prompt,
+            )
+            raw_text = re.sub(r"^```(?:json)?\s*", "", (response.text or "").strip())
+            raw_text = re.sub(r"\s*```$", "", raw_text)
+            payload = json.loads(raw_text)
+            summary_items: list[EmailSummaryItem] = []
+            for item in payload.get("summaries", []):
+                if not isinstance(item, dict):
+                    continue
+                urg = str(item.get("urgency", "medium"))
+                if urg not in VALID_URGENCIES:
+                    urg = "medium"
+                kps = [str(k) for k in item.get("key_points", [])][:4]
+                summary_items.append(
+                    EmailSummaryItem(
+                        subject=str(item.get("subject", "No subject"))[:120],
+                        sender=str(item.get("sender", ""))[:120],
+                        summary=str(item.get("summary", ""))[:360],
+                        urgency=urg,  # type: ignore[arg-type]
+                        key_points=kps,
+                    )
+                )
+            digest = str(payload.get("digest", "")).strip() or (
+                f"Summarized {len(summary_items)} email(s)."
+            )
+            return EmailSummarizeResponse(
+                summaries=summary_items,
+                digest=digest,
+                parser_used="gemini",
+            )
+        except Exception as exc:
+            warning = (
+                "Invalid X-Gemini-Api-Key header; used heuristic fallback summary."
+                if self._is_key_error(exc)
+                else f"Gemini summarization failed ({type(exc).__name__}); used heuristic fallback summary."
+            )
+            return self._summarize_with_heuristics(emails, warning=warning)
+
+    def _summarize_with_heuristics(
+        self, emails: list[EmailIngestItem], warning: str
+    ) -> EmailSummarizeResponse:
+        items: list[EmailSummaryItem] = []
+        for email in emails:
+            combined = f"{email.subject} {email.body}".lower()
+            urgency: TaskUrgency = (
+                "critical"
+                if any(k in combined for k in ("urgent", "asap", "today", "immediately"))
+                else "high"
+                if any(k in combined for k in ("deadline", "due", "submit", "tomorrow", "exam"))
+                else "medium"
+            )
+            snippet = " ".join(email.body.strip().split())[:180]
+            items.append(
+                EmailSummaryItem(
+                    subject=email.subject.strip() or "(No subject)",
+                    sender=email.sender.strip(),
+                    summary=snippet or email.subject.strip() or "No content.",
+                    urgency=urgency,
+                    key_points=[email.subject.strip()] if email.subject.strip() else [],
+                )
+            )
+        urgent_count = sum(1 for i in items if i.urgency in ("critical", "high"))
+        digest = f"{len(items)} email(s) reviewed ({urgent_count} high-priority)."
+        return EmailSummarizeResponse(
+            summaries=items,
+            digest=digest,
+            parser_used="heuristic",
+            warning=warning,
+        )
+
+    async def draft_reply(
+        self,
+        request: EmailReplyDraftRequest,
+        api_key: Optional[str] = None,
+    ) -> EmailReplyDraftResponse:
+        cleaned_key = (api_key or "").strip()
+        reply_subject = (
+            request.subject
+            if request.subject.lower().startswith("re:")
+            else f"Re: {request.subject or 'Your email'}"
+        )
+        if not cleaned_key:
+            return EmailReplyDraftResponse(
+                subject=reply_subject,
+                body=self._fallback_reply_body(request),
+                requires_approval=True,
+                parser_used="heuristic",
+                warning="Missing X-Gemini-Api-Key header; used fallback reply template.",
+            )
+
+        try:
+            from google import genai
+
+            client = genai.Client(api_key=cleaned_key)
+            prompt = (
+                f"Draft a polite, concise email reply in {request.language}.\n"
+                "Return ONLY the reply body text (no subject line, no markdown fences).\n"
+                f"Original Sender: {request.sender}\n"
+                f"Original Subject: {request.subject}\n"
+                f"Original Body:\n{request.body[:2500]}\n"
+                f"User instructions: {request.instructions or 'Acknowledge receipt clearly and professionally.'}"
+            )
+            response = client.models.generate_content(
+                model=self._settings.gemini_model,
+                contents=prompt,
+            )
+            draft = (response.text or "").strip()
+            if not draft:
+                draft = self._fallback_reply_body(request)
+            return EmailReplyDraftResponse(
+                subject=reply_subject,
+                body=draft,
+                requires_approval=True,
+                parser_used="gemini",
+            )
+        except Exception as exc:
+            warning = (
+                "Invalid X-Gemini-Api-Key header; used fallback reply template."
+                if self._is_key_error(exc)
+                else f"Gemini reply drafting failed ({type(exc).__name__}); used fallback reply template."
+            )
+            return EmailReplyDraftResponse(
+                subject=reply_subject,
+                body=self._fallback_reply_body(request),
+                requires_approval=True,
+                parser_used="heuristic",
+                warning=warning,
+            )
+
+    def _fallback_reply_body(self, request: EmailReplyDraftRequest) -> str:
+        note = request.instructions.strip()
+        if request.language == "Hindi":
+            extra = f"\n\n{note}" if note else ""
+            return f"Namaste,\n\nAapka email mil gaya hai. Main jald hi is par update dunga.{extra}\n\nDhanyawad"
+        if request.language == "English":
+            extra = f"\n\n{note}" if note else ""
+            return f"Hi,\n\nThanks for reaching out. I have received your email and will follow up shortly.{extra}\n\nBest regards"
+        extra = f"\n\n{note}" if note else ""
+        return f"Hi,\n\nThanks for the email. Maine check kar liya hai, main jald update dunga.{extra}\n\nRegards"
+
+    def _is_key_error(self, exc: Exception) -> bool:
+        err_text = str(exc).lower()
+        return any(
+            token in err_text
+            for token in ("api key", "api_key", "unauthorized", "permission", "401", "403", "invalid")
+        )

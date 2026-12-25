@@ -19,11 +19,14 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.jainaadi098.harpal.HarPalApp
 import com.jainaadi098.harpal.R
+import com.jainaadi098.harpal.data.model.AppLanguage
+import com.jainaadi098.harpal.data.model.AudioOutputRoute
 import com.jainaadi098.harpal.data.model.CallPhase
 import com.jainaadi098.harpal.data.remote.GeminiLiveClient
 import com.jainaadi098.harpal.data.remote.GeminiLiveListener
@@ -36,13 +39,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * High-priority foreground call service handling:
- * - Full-screen incoming call notifications (USE_FULL_SCREEN_INTENT) using the saved assistant name
+ * - Reliable full-screen incoming call notifications (USE_FULL_SCREEN_INTENT) using saved assistant name
  * - Looping ringtone + vibration + WakeLock while ringing
- * - AudioFocusManager so Spotify/YouTube/media pauses cleanly
- * - Active Gemini Live voice session & in-call tool execution
+ * - Spoken greeting ("Hello Sir, ek important baat hai.") via TTS on scheduled simulated calls
+ * - Bluetooth / Speaker / Earpiece audio route switching via AudioFocusManager
+ * - Live scrolling transcript & post-call summary
+ * - Active Gemini Live voice session with Google Search grounding & in-call tool execution
  */
 class CallForegroundService : Service() {
 
@@ -53,17 +59,45 @@ class CallForegroundService : Service() {
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var textToSpeech: TextToSpeech? = null
     private var timerJob: Job? = null
+    private var routeObserverJob: Job? = null
 
     private var currentTaskId: String? = null
     private var currentTaskTitle: String? = null
+    private var currentIsScheduledCall: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
         val app = application as HarPalApp
         audioFocusManager = AudioFocusManager(this)
-        actionExecutor = DeviceActionExecutor(this, app.taskRepository)
+        actionExecutor = DeviceActionExecutor(
+            context = this,
+            taskRepository = app.taskRepository,
+            notesStore = app.notesStore,
+            actionLogStore = app.actionLogStore,
+        )
         createCallNotificationChannel()
+        observeAudioRoutes()
+    }
+
+    private fun observeAudioRoutes() {
+        routeObserverJob?.cancel()
+        routeObserverJob = serviceScope.launch {
+            audioFocusManager.availableRoutes.collect { routes ->
+                CallSessionManager.update { it.copy(availableRoutes = routes) }
+            }
+        }
+        serviceScope.launch {
+            audioFocusManager.currentRoute.collect { route ->
+                CallSessionManager.update {
+                    it.copy(
+                        audioRoute = route,
+                        isSpeakerOn = route == AudioOutputRoute.SPEAKER,
+                    )
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -71,21 +105,34 @@ class CallForegroundService : Service() {
             ACTION_INCOMING_CALL -> {
                 currentTaskId = intent.getStringExtra(EXTRA_TASK_ID)
                 currentTaskTitle = intent.getStringExtra(EXTRA_TASK_TITLE)
+                currentIsScheduledCall = intent.getBooleanExtra(EXTRA_IS_SCHEDULED_CALL, false)
                 handleIncomingCall()
             }
 
             ACTION_START_ACTIVE_CALL -> {
                 currentTaskId = intent.getStringExtra(EXTRA_TASK_ID) ?: currentTaskId
                 currentTaskTitle = intent.getStringExtra(EXTRA_TASK_TITLE) ?: currentTaskTitle
+                currentIsScheduledCall = intent.getBooleanExtra(EXTRA_IS_SCHEDULED_CALL, false)
                 handleAnswerCall()
             }
 
             ACTION_ANSWER -> handleAnswerCall()
             ACTION_TOGGLE_MUTE -> handleToggleMute()
             ACTION_TOGGLE_SPEAKER -> handleToggleSpeaker()
+            ACTION_SET_AUDIO_ROUTE -> {
+                val rawRoute = intent.getStringExtra(EXTRA_AUDIO_ROUTE)
+                val target = AudioOutputRoute.entries.firstOrNull { it.name == rawRoute }
+                if (target != null) {
+                    audioFocusManager.setAudioRoute(target)
+                }
+            }
             ACTION_MARK_CURRENT_DONE -> handleMarkCurrentDone()
-            ACTION_DECLINE, ACTION_END_CALL -> {
-                stopCallAndSelf()
+            ACTION_DECLINE -> {
+                stopCallAndSelf(showPostCallSummary = false)
+                return START_NOT_STICKY
+            }
+            ACTION_END_CALL -> {
+                stopCallAndSelf(showPostCallSummary = true)
                 return START_NOT_STICKY
             }
         }
@@ -100,6 +147,7 @@ class CallForegroundService : Service() {
             assistantName = callerName,
             taskId = currentTaskId,
             taskTitle = currentTaskTitle,
+            isScheduledCall = currentIsScheduledCall,
         )
 
         acquireWakeLock()
@@ -116,12 +164,14 @@ class CallForegroundService : Service() {
 
         stopRingtoneAndVibration()
         audioFocusManager.requestCallAudioFocus()
-        audioFocusManager.setSpeakerphoneEnabled(true)
 
         CallSessionManager.setConnecting(
             assistantName = callerName,
             taskId = currentTaskId,
             taskTitle = currentTaskTitle,
+            isScheduledCall = currentIsScheduledCall,
+            audioRoute = audioFocusManager.currentRoute.value,
+            availableRoutes = audioFocusManager.availableRoutes.value,
         )
 
         val notification = buildActiveCallNotification(callerName, currentTaskTitle)
@@ -129,6 +179,11 @@ class CallForegroundService : Service() {
         launchCallActivity()
 
         startDurationTimer()
+
+        if (currentIsScheduledCall) {
+            speakScheduledGreeting(callerName, currentTaskTitle)
+        }
+
         connectGeminiLive(
             apiKey = settings.geminiApiKey,
             assistantName = callerName,
@@ -137,10 +192,34 @@ class CallForegroundService : Service() {
         )
     }
 
+    private fun speakScheduledGreeting(callerName: String, taskTitle: String?) {
+        val greetingText = if (!taskTitle.isNullOrBlank()) {
+            "Hello Sir, ek important baat hai. $taskTitle ka reminder hai."
+        } else {
+            "Hello Sir, ek important baat hai."
+        }
+        CallSessionManager.appendTranscript(isUser = false, speaker = callerName, chunk = greetingText)
+
+        runCatching {
+            textToSpeech?.shutdown()
+            textToSpeech = TextToSpeech(this) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val tts = textToSpeech ?: return@TextToSpeech
+                    val hiResult = tts.setLanguage(Locale("hi", "IN"))
+                    if (hiResult == TextToSpeech.LANG_MISSING_DATA || hiResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts.setLanguage(Locale.getDefault())
+                    }
+                    tts.setSpeechRate(0.98f)
+                    tts.speak(greetingText, TextToSpeech.QUEUE_FLUSH, null, "scheduled_greeting")
+                }
+            }
+        }
+    }
+
     private fun connectGeminiLive(
         apiKey: String,
         assistantName: String,
-        language: com.jainaadi098.harpal.data.model.AppLanguage,
+        language: AppLanguage,
         taskContext: String,
     ) {
         geminiLiveClient?.stop()
@@ -177,12 +256,21 @@ class CallForegroundService : Service() {
                     CallSessionManager.update { it.copy(liveCaption = text) }
                 }
 
+                override fun onUserTranscript(chunk: String) {
+                    CallSessionManager.appendTranscript(isUser = true, speaker = "You", chunk = chunk)
+                }
+
+                override fun onAssistantTranscript(chunk: String) {
+                    CallSessionManager.appendTranscript(isUser = false, speaker = assistantName, chunk = chunk)
+                }
+
                 override fun onStatus(status: String) {
                     CallSessionManager.update { it.copy(statusLabel = status) }
                 }
 
                 override fun onToolAction(toolName: String, summary: String) {
                     CallSessionManager.update { it.copy(lastActionMessage = summary) }
+                    CallSessionManager.appendTranscript(isUser = false, speaker = assistantName, chunk = "($summary)")
                 }
 
                 override fun onDisconnected(reason: String?) {
@@ -207,6 +295,7 @@ class CallForegroundService : Service() {
             taskContext = taskContext,
             activeTaskId = currentTaskId,
             activeTaskTitle = currentTaskTitle,
+            isScheduledCall = currentIsScheduledCall,
         )
     }
 
@@ -217,9 +306,13 @@ class CallForegroundService : Service() {
     }
 
     private fun handleToggleSpeaker() {
-        val next = !CallSessionManager.state.value.isSpeakerOn
-        audioFocusManager.setSpeakerphoneEnabled(next)
-        CallSessionManager.update { it.copy(isSpeakerOn = next) }
+        val current = audioFocusManager.currentRoute.value
+        val nextRoute = when (current) {
+            AudioOutputRoute.SPEAKER -> AudioOutputRoute.EARPIECE
+            AudioOutputRoute.EARPIECE -> AudioOutputRoute.SPEAKER
+            AudioOutputRoute.BLUETOOTH -> AudioOutputRoute.SPEAKER
+        }
+        audioFocusManager.setAudioRoute(nextRoute)
     }
 
     private fun handleMarkCurrentDone() {
@@ -340,12 +433,19 @@ class CallForegroundService : Service() {
         )
 
         val bodyText = if (!taskTitle.isNullOrBlank()) {
-            "Incoming call • $taskTitle"
+            "Hello Sir, ek important baat hai • $taskTitle"
         } else {
-            "Incoming call"
+            "Hello Sir, ek important baat hai."
         }
 
-        return NotificationCompat.Builder(this, CHANNEL_ID_CALLS)
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val canUseFsi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            notificationManager.canUseFullScreenIntent()
+        } else {
+            true
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID_CALLS)
             .setSmallIcon(R.drawable.ic_stat_harpal)
             .setContentTitle(callerName)
             .setContentText(bodyText)
@@ -354,10 +454,14 @@ class CallForegroundService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setContentIntent(fullScreenPendingIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePendingIntent)
             .addAction(android.R.drawable.ic_menu_call, "Answer", answerPendingIntent)
-            .build()
+
+        if (canUseFsi) {
+            builder.setFullScreenIntent(fullScreenPendingIntent, true)
+        }
+        return builder.build()
     }
 
     private fun buildActiveCallNotification(callerName: String, taskTitle: String?): Notification {
@@ -405,7 +509,7 @@ class CallForegroundService : Service() {
             description = getString(R.string.channel_calls_desc)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             enableVibration(true)
-            setSound(null, null) // Service manages looping ringtone directly
+            setSound(null, null)
         }
         manager.createNotificationChannel(channel)
     }
@@ -428,21 +532,52 @@ class CallForegroundService : Service() {
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
     }
 
-    private fun stopCallAndSelf() {
+    private fun buildPostCallSummary(): String {
+        val s = CallSessionManager.state.value
+        val mins = s.durationSeconds / 60
+        val secs = s.durationSeconds % 60
+        val topic = s.taskTitle?.let { " regarding \"$it\"" } ?: ""
+        val turns = s.transcript.size
+        val actionPart = s.lastActionMessage?.let { " Last action: $it." } ?: ""
+        return "Call with ${s.assistantName}$topic lasted ${mins}m ${secs}s ($turns transcript line(s)).$actionPart"
+    }
+
+    private fun stopCallAndSelf(showPostCallSummary: Boolean) {
         timerJob?.cancel()
         stopRingtoneAndVibration()
+        runCatching {
+            textToSpeech?.stop()
+            textToSpeech?.shutdown()
+        }
+        textToSpeech = null
         geminiLiveClient?.stop()
         geminiLiveClient = null
         audioFocusManager.releaseCallAudioFocus()
         releaseWakeLock()
-        CallSessionManager.update { it.copy(phase = CallPhase.ENDED) }
+        if (showPostCallSummary) {
+            val summary = buildPostCallSummary()
+            CallSessionManager.update {
+                it.copy(
+                    phase = CallPhase.ENDED,
+                    postCallSummary = summary,
+                    statusLabel = "Call ended",
+                )
+            }
+        } else {
+            CallSessionManager.reset()
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
         timerJob?.cancel()
+        routeObserverJob?.cancel()
         stopRingtoneAndVibration()
+        runCatching {
+            textToSpeech?.stop()
+            textToSpeech?.shutdown()
+        }
         geminiLiveClient?.stop()
         audioFocusManager.releaseCallAudioFocus()
         releaseWakeLock()
@@ -463,27 +598,45 @@ class CallForegroundService : Service() {
         const val ACTION_END_CALL = "com.jainaadi098.harpal.ACTION_END_CALL"
         const val ACTION_TOGGLE_MUTE = "com.jainaadi098.harpal.ACTION_TOGGLE_MUTE"
         const val ACTION_TOGGLE_SPEAKER = "com.jainaadi098.harpal.ACTION_TOGGLE_SPEAKER"
+        const val ACTION_SET_AUDIO_ROUTE = "com.jainaadi098.harpal.ACTION_SET_AUDIO_ROUTE"
         const val ACTION_MARK_CURRENT_DONE = "com.jainaadi098.harpal.ACTION_MARK_CURRENT_DONE"
 
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_TASK_TITLE = "extra_task_title"
+        const val EXTRA_IS_SCHEDULED_CALL = "extra_is_scheduled_call"
+        const val EXTRA_AUDIO_ROUTE = "extra_audio_route"
 
         fun startDirectCall(context: Context, taskId: String? = null, taskTitle: String? = null) {
             val intent = Intent(context, CallForegroundService::class.java).apply {
                 action = ACTION_START_ACTIVE_CALL
                 putExtra(EXTRA_TASK_ID, taskId)
                 putExtra(EXTRA_TASK_TITLE, taskTitle)
+                putExtra(EXTRA_IS_SCHEDULED_CALL, false)
             }
-            context.startForegroundService(intent)
+            ContextCompat.startForegroundService(context, intent)
         }
 
-        fun triggerIncomingCall(context: Context, taskId: String? = null, taskTitle: String? = null) {
+        fun triggerIncomingCall(
+            context: Context,
+            taskId: String? = null,
+            taskTitle: String? = null,
+            isScheduledCall: Boolean = true,
+        ) {
             val intent = Intent(context, CallForegroundService::class.java).apply {
                 action = ACTION_INCOMING_CALL
                 putExtra(EXTRA_TASK_ID, taskId)
                 putExtra(EXTRA_TASK_TITLE, taskTitle)
+                putExtra(EXTRA_IS_SCHEDULED_CALL, isScheduledCall)
             }
-            context.startForegroundService(intent)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun setAudioRoute(context: Context, route: AudioOutputRoute) {
+            val intent = Intent(context, CallForegroundService::class.java).apply {
+                action = ACTION_SET_AUDIO_ROUTE
+                putExtra(EXTRA_AUDIO_ROUTE, route.name)
+            }
+            context.startService(intent)
         }
 
         fun sendAction(context: Context, action: String) {

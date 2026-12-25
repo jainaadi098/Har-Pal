@@ -5,8 +5,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import Settings, get_settings
 from app.db.supabase_client import SupabaseStore
-from app.routers import assistant, emails, health, tasks
+from app.routers import assistant, documents, emails, health, tasks
 from app.services.email_parser import EmailParserService
+from app.services.search_service import GroundedSearchService
 
 
 def create_app(settings_override: Settings | None = None) -> FastAPI:
@@ -17,6 +18,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         app.state.settings = settings
         app.state.store = SupabaseStore(settings)
         app.state.email_parser = EmailParserService(settings)
+        app.state.search_service = GroundedSearchService(settings)
         yield
 
     app = FastAPI(
@@ -38,6 +40,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     app.include_router(tasks.router)
     app.include_router(emails.router)
     app.include_router(assistant.router)
+    app.include_router(documents.router)
     return app
 
 

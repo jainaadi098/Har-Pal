@@ -1,10 +1,14 @@
 package com.jainaadi098.harpal.ui.call
 
 import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,7 +22,8 @@ import com.jainaadi098.harpal.ui.theme.HarPalTheme
 
 /**
  * Full-screen incoming/active call Activity that turns the screen on and appears over
- * the Android lock screen just like a native phone call.
+ * the Android lock screen just like a native phone call. Keeps the post-call summary &
+ * transcript open briefly after ending so the user can copy or save it.
  */
 class CallActivity : ComponentActivity() {
 
@@ -32,7 +37,7 @@ class CallActivity : ComponentActivity() {
                 val callState by CallSessionManager.state.collectAsState()
 
                 LaunchedEffect(callState.phase) {
-                    if (callState.phase == CallPhase.ENDED || callState.phase == CallPhase.IDLE) {
+                    if (callState.phase == CallPhase.IDLE) {
                         finish()
                     }
                 }
@@ -49,19 +54,52 @@ class CallActivity : ComponentActivity() {
                     onToggleMute = {
                         CallForegroundService.sendAction(this, CallForegroundService.ACTION_TOGGLE_MUTE)
                     },
-                    onToggleSpeaker = {
-                        CallForegroundService.sendAction(this, CallForegroundService.ACTION_TOGGLE_SPEAKER)
+                    onSelectAudioRoute = { route ->
+                        CallForegroundService.setAudioRoute(this, route)
                     },
                     onMarkDone = {
                         CallForegroundService.sendAction(this, CallForegroundService.ACTION_MARK_CURRENT_DONE)
                     },
                     onEndCall = {
                         CallForegroundService.sendAction(this, CallForegroundService.ACTION_END_CALL)
+                    },
+                    onCopyTranscript = {
+                        copyTranscriptToClipboard()
+                    },
+                    onSaveTranscript = {
+                        shareAndSaveTranscript()
+                    },
+                    onDismissEnded = {
+                        CallSessionManager.reset()
                         finish()
                     },
                 )
             }
         }
+    }
+
+    private fun copyTranscriptToClipboard() {
+        val text = CallSessionManager.formatTranscriptForExport()
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Har Pal Transcript", text))
+        Toast.makeText(this, "Transcript copied", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareAndSaveTranscript() {
+        val text = CallSessionManager.formatTranscriptForExport()
+        // Save a copy inside app files directory
+        runCatching {
+            val fileName = "harpal_transcript_${System.currentTimeMillis()}.txt"
+            openFileOutput(fileName, Context.MODE_PRIVATE).use { stream ->
+                stream.write(text.toByteArray(Charsets.UTF_8))
+            }
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Har Pal Call Transcript")
+            putExtra(Intent.EXTRA_TEXT, text)
+        }
+        startActivity(Intent.createChooser(shareIntent, "Save / Share Transcript"))
     }
 
     private fun configureLockScreenBehavior() {

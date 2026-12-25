@@ -1,10 +1,30 @@
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, Query, Request
 
-from app.models import EmailIngestRequest, EmailIngestResponse, Task
+from app.models import (
+    EmailIngestRequest,
+    EmailIngestResponse,
+    EmailReplyDraftRequest,
+    EmailReplyDraftResponse,
+    EmailSummarizeRequest,
+    EmailSummarizeResponse,
+    StoredEmail,
+    Task,
+)
 
 router = APIRouter(prefix="/api/emails", tags=["emails"])
+
+
+@router.get("", response_model=list[StoredEmail])
+async def list_emails(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[StoredEmail]:
+    """Lists ingested emails stored in Supabase (or in-memory store)."""
+    store = request.app.state.store
+    rows = await store.list_emails(limit=limit)
+    return [StoredEmail.model_validate(row) for row in rows]
 
 
 @router.post("/ingest", response_model=EmailIngestResponse)
@@ -57,4 +77,35 @@ async def ingest_emails(
         extracted_tasks=extracted_tasks,
         parser_used=parser_used,
         warning=first_warning,
+    )
+
+
+@router.post("/summarize", response_model=EmailSummarizeResponse)
+async def summarize_emails(
+    payload: EmailSummarizeRequest,
+    request: Request,
+    x_gemini_api_key: Optional[str] = Header(default=None, alias="X-Gemini-Api-Key"),
+) -> EmailSummarizeResponse:
+    """Summarizes emails and produces an unread digest using the user's X-Gemini-Api-Key header."""
+    parser = request.app.state.email_parser
+    return await parser.summarize_emails(
+        emails=payload.emails,
+        language=payload.language,
+        api_key=x_gemini_api_key,
+    )
+
+
+@router.post("/reply-draft", response_model=EmailReplyDraftResponse)
+async def draft_email_reply(
+    payload: EmailReplyDraftRequest,
+    request: Request,
+    x_gemini_api_key: Optional[str] = Header(default=None, alias="X-Gemini-Api-Key"),
+) -> EmailReplyDraftResponse:
+    """Drafts a smart reply using the user's X-Gemini-Api-Key header.
+    Always flags requires_approval=True so nothing is sent without explicit user confirmation.
+    """
+    parser = request.app.state.email_parser
+    return await parser.draft_reply(
+        request=payload,
+        api_key=x_gemini_api_key,
     )

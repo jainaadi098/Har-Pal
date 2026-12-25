@@ -58,6 +58,118 @@ class EmailIngestResponse(BaseModel):
     warning: Optional[str] = None
 
 
+class StoredEmail(BaseModel):
+    id: str
+    sender: str = ""
+    subject: str = ""
+    body: str
+    received_at: datetime
+    parsed: bool = False
+    created_at: datetime
+
+
+class EmailSummarizeRequest(BaseModel):
+    emails: list[EmailIngestItem] = Field(..., min_length=1)
+    language: LanguageOption = "Hinglish"
+
+
+class EmailSummaryItem(BaseModel):
+    subject: str
+    sender: str = ""
+    summary: str
+    urgency: TaskUrgency = "medium"
+    key_points: list[str] = Field(default_factory=list)
+
+
+class EmailSummarizeResponse(BaseModel):
+    summaries: list[EmailSummaryItem]
+    digest: str
+    parser_used: Literal["gemini", "heuristic"] = "heuristic"
+    warning: Optional[str] = None
+
+
+class EmailReplyDraftRequest(BaseModel):
+    sender: str = ""
+    subject: str = ""
+    body: str
+    instructions: str = ""
+    language: LanguageOption = "Hinglish"
+
+
+class EmailReplyDraftResponse(BaseModel):
+    subject: str
+    body: str
+    requires_approval: bool = True
+    parser_used: Literal["gemini", "heuristic"] = "heuristic"
+    warning: Optional[str] = None
+
+
+class GroundedSource(BaseModel):
+    title: str
+    url: str
+
+
+class LiveSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=500)
+    language: LanguageOption = "Hinglish"
+
+
+class LiveSearchResponse(BaseModel):
+    query: str
+    answer: str
+    sources: list[GroundedSource] = Field(default_factory=list)
+    grounded: bool = False
+    warning: Optional[str] = None
+
+
+class NotificationPreview(BaseModel):
+    source: Literal["WhatsApp", "Email"] = "Email"
+    sender: str = ""
+    preview: str
+    is_urgent: bool = False
+
+
+class DailyBriefingRequest(BaseModel):
+    mode: Literal["morning", "evening"] = "morning"
+    language: LanguageOption = "Hinglish"
+    assistant_name: str = "Har Pal"
+    unread_notifications: list[NotificationPreview] = Field(default_factory=list)
+    missed_calls: list[str] = Field(default_factory=list)
+
+
+class DailyBriefingResponse(BaseModel):
+    mode: Literal["morning", "evening"]
+    briefing: str
+    pending_tasks_count: int
+    urgent_notifications_count: int
+    missed_calls_count: int
+    parser_used: Literal["gemini", "heuristic"] = "heuristic"
+    warning: Optional[str] = None
+
+
+class DocumentSummarizeRequest(BaseModel):
+    filename: str = "document"
+    mime_type: str = "text/plain"
+    text_content: str = ""
+    base64_data: Optional[str] = None
+    language: LanguageOption = "Hinglish"
+
+
+class DocumentDeadlineItem(BaseModel):
+    title: str
+    due_hint: str = ""
+    category: TaskCategory = "Personal"
+
+
+class DocumentSummarizeResponse(BaseModel):
+    filename: str
+    summary: str
+    key_points: list[str] = Field(default_factory=list)
+    extracted_deadlines: list[DocumentDeadlineItem] = Field(default_factory=list)
+    parser_used: Literal["gemini", "heuristic"] = "heuristic"
+    warning: Optional[str] = None
+
+
 class SnoozeRequest(BaseModel):
     minutes: int = Field(default=15, ge=1, le=1440)
 

@@ -1,6 +1,22 @@
 package com.jainaadi098.harpal.ui.settings
 
+import android.Manifest
+import android.app.NotificationManager
 import android.app.TimePickerDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Star
+import com.jainaadi098.harpal.data.local.BlocklistStore
+import com.jainaadi098.harpal.data.local.PriorityContact
+import com.jainaadi098.harpal.service.AlwaysAvailableService
+import com.jainaadi098.harpal.service.HarPalAccessibilityService
+import com.jainaadi098.harpal.service.HarPalNotificationListenerService
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -87,10 +103,19 @@ import java.util.Locale
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    priorityContacts: List<PriorityContact>,
+    customBlockedApps: List<String>,
+    onAddBlockedApp: (String) -> Unit,
+    onRemoveBlockedApp: (String) -> Unit,
+    onToggleAlwaysAvailable: (Boolean) -> Unit,
+    onAddPriorityContact: (name: String, phone: String) -> Unit,
+    onRemovePriorityContact: (String) -> Unit,
+    onRequestPermissions: (Array<String>) -> Unit,
     onSaveAssistantName: (String) -> String,
     onUpdateApiKey: (String) -> Unit,
     onUpdateBackendUrl: (String) -> Unit,
     onToggleCallAlerts: (Boolean) -> Unit,
+    onScheduleSimulatedCall: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
     onUpdateQuietHours: (start: String, end: String) -> Unit,
     onNavigateHome: () -> Unit,
@@ -447,6 +472,23 @@ fun SettingsScreen(
                         )
                     }
 
+                    OutlinedButton(
+                        onClick = onScheduleSimulatedCall,
+                        enabled = settings.callAlertsEnabled,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (settings.callAlertsEnabled) WarmGold.copy(alpha = 0.6f) else SubtleBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = CardSurfaceElevated,
+                            contentColor = WarmGold,
+                            disabledContentColor = SecondaryText.copy(alpha = 0.5f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp),
+                    ) {
+                        Text("Schedule Alert Call (10s)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
                     HorizontalDivider(color = SubtleBorder.copy(alpha = 0.6f))
 
                     // Language selector (Hinglish / Hindi / English)
@@ -552,6 +594,32 @@ fun SettingsScreen(
                 }
             }
 
+            // Card 3: Device Permissions & Access
+            PermissionsCard(
+                context = context,
+                onRequestPermissions = onRequestPermissions,
+            )
+
+            // Card 4: Privacy App Blocklist (banking/UPI/notes permanently blocked + customizable)
+            AppBlocklistCard(
+                customBlocked = customBlockedApps,
+                onAdd = onAddBlockedApp,
+                onRemove = onRemoveBlockedApp,
+            )
+
+            // Card 5: Always-Available Service & Battery Optimization Guidance
+            AlwaysAvailableCard(
+                context = context,
+                onToggleService = onToggleAlwaysAvailable,
+            )
+
+            // Card 6: Priority / Emergency Contacts
+            PriorityContactsCard(
+                contacts = priorityContacts,
+                onAdd = onAddPriorityContact,
+                onRemove = onRemovePriorityContact,
+            )
+
             Spacer(modifier = Modifier.height(10.dp))
         }
 
@@ -560,6 +628,292 @@ fun SettingsScreen(
             onSelectHome = onNavigateHome,
             onSelectSettings = {},
         )
+    }
+}
+
+@Composable
+private fun PermissionsCard(
+    context: Context,
+    onRequestPermissions: (Array<String>) -> Unit,
+) {
+    val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+        PackageManager.PERMISSION_GRANTED
+    val hasPhone = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
+        PackageManager.PERMISSION_GRANTED
+    val hasContacts = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+        PackageManager.PERMISSION_GRANTED
+    val notifManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    val hasDnd = notifManager.isNotificationPolicyAccessGranted
+    val hasNotifListener = HarPalNotificationListenerService.isEnabled(context)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CardSurface,
+        border = BorderStroke(1.dp, SubtleBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Security, null, tint = WarmGold, modifier = Modifier.size(18.dp))
+                Text("Permissions & Access", color = PrimaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            PermissionRow("Camera", hasCamera) {
+                onRequestPermissions(arrayOf(Manifest.permission.CAMERA))
+            }
+            PermissionRow("Phone Call", hasPhone) {
+                onRequestPermissions(arrayOf(Manifest.permission.CALL_PHONE))
+            }
+            PermissionRow("Contacts", hasContacts) {
+                onRequestPermissions(arrayOf(Manifest.permission.READ_CONTACTS))
+            }
+            PermissionRow("Do Not Disturb Policy", hasDnd) {
+                val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                }
+                runCatching { context.startActivity(intent) }
+            }
+            PermissionRow("Notification Access (WhatsApp/Email)", hasNotifListener) {
+                HarPalNotificationListenerService.openSettings(context)
+            }
+            PermissionRow(
+                "Accessibility Screen Control (Optional)",
+                HarPalAccessibilityService.isEnabled(context),
+            ) {
+                HarPalAccessibilityService.openSettings(context)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppBlocklistCard(
+    customBlocked: List<String>,
+    onAdd: (String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    var packageInput by remember { mutableStateOf("") }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CardSurface,
+        border = BorderStroke(1.dp, SubtleBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Security, null, tint = SoftTeal, modifier = Modifier.size(18.dp))
+                Text("Privacy App Blocklist", color = PrimaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text(
+                text = "Banking/UPI/payment apps, Google Keep, default Notes apps, and password/OTP fields are permanently blocked (${BlocklistStore.HARDCODED_BLOCKED_PACKAGES.size} protected packages).",
+                color = SecondaryText,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = packageInput,
+                    onValueChange = { packageInput = it },
+                    placeholder = { Text("com.example.app", color = SecondaryText, fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = fieldColors(accent = SoftTeal),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = {
+                        if (packageInput.isNotBlank()) {
+                            onAdd(packageInput)
+                            packageInput = ""
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    modifier = Modifier.height(52.dp),
+                ) {
+                    Text("Block", fontSize = 12.sp, color = WarmGold)
+                }
+            }
+            customBlocked.forEach { pkg ->
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(pkg, color = PrimaryText, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { onRemove(pkg) }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, "Remove", tint = SecondaryText, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlwaysAvailableCard(
+    context: Context,
+    onToggleService: (Boolean) -> Unit,
+) {
+    var enabled by remember { mutableStateOf(AlwaysAvailableService.isRunning) }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CardSurface,
+        border = BorderStroke(1.dp, SubtleBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Always-Available Standby", color = PrimaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = {
+                        enabled = it
+                        onToggleService(it)
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = SoftTeal, checkedThumbColor = Color.White),
+                )
+            }
+            Text(
+                "Shows a persistent one-tap Call notification and wake-word hook (\"Hey Har Pal\").",
+                color = SecondaryText,
+                fontSize = 11.sp,
+            )
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    }
+                    runCatching { context.startActivity(intent) }
+                },
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                modifier = Modifier.fillMaxWidth().height(40.dp),
+            ) {
+                Text("Battery Optimization Settings", fontSize = 12.sp, color = PrimaryText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionRow(
+    label: String,
+    granted: Boolean,
+    onGrant: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = PrimaryText,
+            fontSize = 13.sp,
+            modifier = Modifier.weight(1f),
+        )
+        if (granted) {
+            Text("Allowed", color = SoftTeal, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        } else {
+            OutlinedButton(
+                onClick = onGrant,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, WarmGold.copy(alpha = 0.6f)),
+                modifier = Modifier.height(34.dp),
+            ) {
+                Text("Allow", color = WarmGold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PriorityContactsCard(
+    contacts: List<PriorityContact>,
+    onAdd: (name: String, phone: String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    var nameInput by remember { mutableStateOf("") }
+    var phoneInput by remember { mutableStateOf("") }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CardSurface,
+        border = BorderStroke(1.dp, SubtleBorder),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Star, null, tint = WarmGold, modifier = Modifier.size(18.dp))
+                Text("Priority Contacts", color = PrimaryText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    placeholder = { Text("Name", color = SecondaryText, fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = fieldColors(accent = WarmGold),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = phoneInput,
+                    onValueChange = { phoneInput = it },
+                    placeholder = { Text("Phone", color = SecondaryText, fontSize = 12.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = fieldColors(accent = SoftTeal),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    if (nameInput.isNotBlank() || phoneInput.isNotBlank()) {
+                        onAdd(nameInput.ifBlank { phoneInput }, phoneInput)
+                        nameInput = ""
+                        phoneInput = ""
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, SubtleBorder),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = CardSurfaceElevated, contentColor = PrimaryText),
+                modifier = Modifier.fillMaxWidth().height(40.dp),
+            ) {
+                Icon(Icons.Rounded.Add, null, tint = WarmGold, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Add Priority Contact", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            contacts.forEach { contact ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(contact.name, color = PrimaryText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        if (contact.phone.isNotBlank()) {
+                            Text(contact.phone, color = SecondaryText, fontSize = 11.sp)
+                        }
+                    }
+                    IconButton(onClick = { onRemove(contact.id) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, "Remove", tint = SecondaryText, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

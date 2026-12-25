@@ -38,6 +38,8 @@ interface GeminiLiveListener {
     fun onUserAmplitude(amplitude: Float)
     fun onAssistantAmplitude(amplitude: Float)
     fun onCaption(text: String)
+    fun onUserTranscript(chunk: String)
+    fun onAssistantTranscript(chunk: String)
     fun onStatus(status: String)
     fun onToolAction(toolName: String, summary: String)
     fun onDisconnected(reason: String?)
@@ -87,6 +89,7 @@ class GeminiLiveClient(
         taskContext: String,
         activeTaskId: String?,
         activeTaskTitle: String?,
+        isScheduledCall: Boolean = false,
     ) {
         stop()
         if (apiKey.isBlank()) {
@@ -111,6 +114,7 @@ class GeminiLiveClient(
                         taskContext = taskContext,
                         activeTaskId = activeTaskId,
                         activeTaskTitle = activeTaskTitle,
+                        isScheduledCall = isScheduledCall,
                     )
                     ws.send(setupFrame.toString())
                 }
@@ -142,11 +146,17 @@ class GeminiLiveClient(
         taskContext: String,
         activeTaskId: String?,
         activeTaskTitle: String?,
+        isScheduledCall: Boolean,
     ): JsonObject {
-        val focusNote = if (!activeTaskTitle.isNullOrBlank()) {
-            "You are calling specifically about this urgent task: \"$activeTaskTitle\" (task_id=$activeTaskId)."
-        } else {
-            "The user tapped Call to chat with you and check their upcoming deadlines."
+        val focusNote = when {
+            isScheduledCall && !activeTaskTitle.isNullOrBlank() ->
+                "This is a proactive scheduled alert call. The device just greeted the user with 'Hello Sir, ek important baat hai.' Continue naturally about \"$activeTaskTitle\" (task_id=$activeTaskId)."
+            isScheduledCall ->
+                "This is a proactive scheduled alert call. The device just greeted the user with 'Hello Sir, ek important baat hai.' Briefly share the most urgent pending task or ask how you can help."
+            !activeTaskTitle.isNullOrBlank() ->
+                "You are calling specifically about this urgent task: \"$activeTaskTitle\" (task_id=$activeTaskId)."
+            else ->
+                "The user tapped Call to chat with you and check their upcoming deadlines."
         }
 
         val systemInstructionText = """
@@ -154,6 +164,7 @@ class GeminiLiveClient(
             Always introduce yourself as $assistantName and respond naturally when addressed as $assistantName.
             ${language.instruction}
             Keep replies crisp, conversational, and concise (1-2 short sentences unless asked for detail).
+            For live questions (weather, news, scores, current facts), use Google Search grounding.
             $focusNote
             Current tasks and deadlines:
             $taskContext
@@ -174,6 +185,8 @@ class GeminiLiveClient(
                         }
                     }
                 }
+                putJsonObject("inputAudioTranscription") {}
+                putJsonObject("outputAudioTranscription") {}
                 putJsonObject("systemInstruction") {
                     put("parts", buildJsonArray {
                         add(buildJsonObject { put("text", systemInstructionText) })
@@ -185,6 +198,12 @@ class GeminiLiveClient(
     }
 
     private fun buildToolsArray(): JsonArray = buildJsonArray {
+        // Google Search grounding tool for live real-time queries
+        add(
+            buildJsonObject {
+                putJsonObject("googleSearch") {}
+            }
+        )
         add(
             buildJsonObject {
                 put("functionDeclarations", buildJsonArray {
@@ -280,6 +299,130 @@ class GeminiLiveClient(
                             }
                         }
                     )
+                    add(
+                        buildJsonObject {
+                            put("name", "create_note")
+                            put("description", "Save a personal local note.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("title") { put("type", "STRING") }
+                                    putJsonObject("content") { put("type", "STRING") }
+                                }
+                                put("required", buildJsonArray {
+                                    add(kotlinx.serialization.json.JsonPrimitive("title"))
+                                    add(kotlinx.serialization.json.JsonPrimitive("content"))
+                                })
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "toggle_flashlight")
+                            put("description", "Turn the phone flashlight on or off.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("enabled") { put("type", "BOOLEAN") }
+                                }
+                                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("enabled")) })
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "set_sound_mode")
+                            put("description", "Switch phone sound mode between silent, ring, and vibrate.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("mode") { put("type", "STRING") }
+                                }
+                                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("mode")) })
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "set_volume")
+                            put("description", "Adjust volume for ring, media, notification, or alarm stream.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("stream") { put("type", "STRING") }
+                                    putJsonObject("percent") { put("type", "INTEGER") }
+                                }
+                                put("required", buildJsonArray {
+                                    add(kotlinx.serialization.json.JsonPrimitive("stream"))
+                                    add(kotlinx.serialization.json.JsonPrimitive("percent"))
+                                })
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "set_dnd")
+                            put("description", "Enable or disable Do Not Disturb.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("enabled") { put("type", "BOOLEAN") }
+                                }
+                                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("enabled")) })
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "open_camera")
+                            put("description", "Open the device camera in photo, selfie, or capture mode.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("mode") { put("type", "STRING") }
+                                }
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "dial_contact")
+                            put("description", "Call or dial a contact name or phone number.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("target") { put("type", "STRING") }
+                                }
+                                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("target")) })
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "open_app")
+                            put("description", "Launch an installed Android app by name.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("app_name") { put("type", "STRING") }
+                                }
+                                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("app_name")) })
+                            }
+                        }
+                    )
+                    add(
+                        buildJsonObject {
+                            put("name", "open_system_setting")
+                            put("description", "Open restricted settings panels like wifi, bluetooth, hotspot, data, battery, or location.")
+                            putJsonObject("parameters") {
+                                put("type", "OBJECT")
+                                putJsonObject("properties") {
+                                    putJsonObject("setting") { put("type", "STRING") }
+                                }
+                                put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("setting")) })
+                            }
+                        }
+                    )
                 })
             }
         )
@@ -350,6 +493,7 @@ class GeminiLiveClient(
             part["text"]?.jsonPrimitive?.content?.let { caption ->
                 if (caption.isNotBlank()) {
                     listener.onCaption(caption.trim())
+                    listener.onAssistantTranscript(caption.trim())
                 }
             }
             part["inlineData"]?.jsonObject?.get("data")?.jsonPrimitive?.content?.let { b64Audio ->
@@ -357,8 +501,14 @@ class GeminiLiveClient(
                 playPcmChunk(pcmBytes)
             }
         }
+        serverContent["inputTranscription"]?.jsonObject?.get("text")?.jsonPrimitive?.content?.let {
+            if (it.isNotBlank()) listener.onUserTranscript(it.trim())
+        }
         serverContent["outputTranscription"]?.jsonObject?.get("text")?.jsonPrimitive?.content?.let {
-            if (it.isNotBlank()) listener.onCaption(it.trim())
+            if (it.isNotBlank()) {
+                listener.onCaption(it.trim())
+                listener.onAssistantTranscript(it.trim())
+            }
         }
         if (serverContent["turnComplete"]?.jsonPrimitive?.content == "true") {
             listener.onAssistantAmplitude(0f)

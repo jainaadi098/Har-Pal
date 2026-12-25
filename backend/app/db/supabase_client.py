@@ -12,73 +12,12 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _seed_demo_tasks() -> list[dict[str, Any]]:
-    now = _utc_now()
-    samples = [
-        {
-            "title": "AWS Academy Submission",
-            "category": "Course",
-            "due_at": (now + timedelta(hours=2)).isoformat(),
-            "urgency": "critical",
-            "summary": "Submit final lab module and architecture diagram.",
-        },
-        {
-            "title": "Project Report",
-            "category": "College",
-            "due_at": (now + timedelta(days=1, hours=3)).isoformat(),
-            "urgency": "high",
-            "summary": "Upload formatted PDF report on the college portal.",
-        },
-        {
-            "title": "Register for Hackathon",
-            "category": "Hackathon",
-            "due_at": (now + timedelta(days=2, hours=10)).isoformat(),
-            "urgency": "high",
-            "summary": "Complete team registration before midnight.",
-        },
-        {
-            "title": "Complete DSA Practice",
-            "category": "Course",
-            "due_at": (now + timedelta(days=3, hours=6)).isoformat(),
-            "urgency": "medium",
-            "summary": "Solve 5 dynamic programming problems.",
-        },
-        {
-            "title": "Family Call",
-            "category": "Personal",
-            "due_at": (now + timedelta(days=4, hours=4)).isoformat(),
-            "urgency": "low",
-            "summary": "Evening catch-up call with family.",
-        },
-    ]
-    rows: list[dict[str, Any]] = []
-    iso_now = now.isoformat()
-    for item in samples:
-        rows.append(
-            {
-                "id": str(uuid4()),
-                "email_id": None,
-                "title": item["title"],
-                "category": item["category"],
-                "due_at": item["due_at"],
-                "urgency": item["urgency"],
-                "summary": item["summary"],
-                "is_completed": False,
-                "completed_at": None,
-                "snoozed_until": None,
-                "created_at": iso_now,
-                "updated_at": iso_now,
-            }
-        )
-    return rows
-
-
 class SupabaseStore:
-    """Async Supabase PostgREST repository with in-memory fallback for local dev."""
+    """Async Supabase PostgREST repository with clean empty in-memory fallback."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        self._tasks: list[dict[str, Any]] = _seed_demo_tasks()
+        self._tasks: list[dict[str, Any]] = []
         self._emails: list[dict[str, Any]] = []
         self._user_settings: dict[str, dict[str, Any]] = {}
 
@@ -233,6 +172,25 @@ class SupabaseStore:
 
         self._emails.append(row)
         return row
+
+    async def list_emails(self, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(limit, 200))
+        if self._settings.supabase_enabled:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(
+                    self._rest_url("emails"),
+                    headers=self._headers(),
+                    params={
+                        "select": "*",
+                        "order": "received_at.desc",
+                        "limit": str(safe_limit),
+                    },
+                )
+                resp.raise_for_status()
+                return resp.json()
+
+        ordered = sorted(self._emails, key=lambda r: r["received_at"], reverse=True)
+        return ordered[:safe_limit]
 
     async def upsert_user_settings(self, settings_payload: DeviceSettingsSync) -> dict[str, Any]:
         row = settings_payload.model_dump()

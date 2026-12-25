@@ -30,6 +30,15 @@ data class TaskPatchPayload(
 )
 
 @Serializable
+data class TaskCreatePayload(
+    val title: String,
+    val category: String = "Personal",
+    @SerialName("due_at") val dueAt: String,
+    val urgency: String = "medium",
+    val summary: String = "",
+)
+
+@Serializable
 data class EmailIngestItem(
     val sender: String = "",
     val subject: String = "",
@@ -46,6 +55,132 @@ data class EmailIngestRequest(
 data class EmailIngestResponse(
     @SerialName("ingested_count") val ingestedCount: Int,
     @SerialName("extracted_tasks") val extractedTasks: List<TaskItem> = emptyList(),
+    @SerialName("parser_used") val parserUsed: String = "heuristic",
+    val warning: String? = null,
+)
+
+@Serializable
+data class StoredEmail(
+    val id: String,
+    val sender: String = "",
+    val subject: String = "",
+    val body: String,
+    @SerialName("received_at") val receivedAt: String,
+    val parsed: Boolean = false,
+)
+
+@Serializable
+data class EmailSummarizeRequest(
+    val emails: List<EmailIngestItem>,
+    val language: String = "Hinglish",
+)
+
+@Serializable
+data class EmailSummaryItem(
+    val subject: String,
+    val sender: String = "",
+    val summary: String,
+    val urgency: String = "medium",
+    @SerialName("key_points") val keyPoints: List<String> = emptyList(),
+)
+
+@Serializable
+data class EmailSummarizeResponse(
+    val summaries: List<EmailSummaryItem> = emptyList(),
+    val digest: String = "",
+    @SerialName("parser_used") val parserUsed: String = "heuristic",
+    val warning: String? = null,
+)
+
+@Serializable
+data class EmailReplyDraftRequest(
+    val sender: String = "",
+    val subject: String = "",
+    val body: String,
+    val instructions: String = "",
+    val language: String = "Hinglish",
+)
+
+@Serializable
+data class EmailReplyDraftResponse(
+    val subject: String,
+    val body: String,
+    @SerialName("requires_approval") val requiresApproval: Boolean = true,
+    @SerialName("parser_used") val parserUsed: String = "heuristic",
+    val warning: String? = null,
+)
+
+@Serializable
+data class GroundedSource(
+    val title: String,
+    val url: String,
+)
+
+@Serializable
+data class LiveSearchRequest(
+    val query: String,
+    val language: String = "Hinglish",
+)
+
+@Serializable
+data class LiveSearchResponse(
+    val query: String,
+    val answer: String,
+    val sources: List<GroundedSource> = emptyList(),
+    val grounded: Boolean = false,
+    val warning: String? = null,
+)
+
+@Serializable
+data class NotificationPreviewPayload(
+    val source: String = "Email",
+    val sender: String = "",
+    val preview: String,
+    @SerialName("is_urgent") val isUrgent: Boolean = false,
+)
+
+@Serializable
+data class DailyBriefingRequest(
+    val mode: String = "morning",
+    val language: String = "Hinglish",
+    @SerialName("assistant_name") val assistantName: String = "Har Pal",
+    @SerialName("unread_notifications") val unreadNotifications: List<NotificationPreviewPayload> = emptyList(),
+    @SerialName("missed_calls") val missedCalls: List<String> = emptyList(),
+)
+
+@Serializable
+data class DailyBriefingResponse(
+    val mode: String,
+    val briefing: String,
+    @SerialName("pending_tasks_count") val pendingTasksCount: Int = 0,
+    @SerialName("urgent_notifications_count") val urgentNotificationsCount: Int = 0,
+    @SerialName("missed_calls_count") val missedCallsCount: Int = 0,
+    @SerialName("parser_used") val parserUsed: String = "heuristic",
+    val warning: String? = null,
+)
+
+@Serializable
+data class DocumentSummarizeRequest(
+    val filename: String = "document",
+    @SerialName("mime_type") val mimeType: String = "text/plain",
+    @SerialName("text_content") val textContent: String = "",
+    @SerialName("base64_data") val base64Data: String? = null,
+    val language: String = "Hinglish",
+)
+
+@Serializable
+data class DocumentDeadlineItem(
+    val title: String,
+    @SerialName("due_hint") val dueHint: String = "",
+    val category: String = "Personal",
+)
+
+@Serializable
+data class DocumentSummarizeResponse(
+    val filename: String,
+    val summary: String,
+    @SerialName("key_points") val keyPoints: List<String> = emptyList(),
+    @SerialName("extracted_deadlines") val extractedDeadlines: List<DocumentDeadlineItem> = emptyList(),
     @SerialName("parser_used") val parserUsed: String = "heuristic",
     val warning: String? = null,
 )
@@ -102,6 +237,20 @@ data class AppSettings(
     }
 }
 
+enum class AudioOutputRoute(val label: String) {
+    BLUETOOTH("Bluetooth"),
+    SPEAKER("Speaker"),
+    EARPIECE("Earpiece"),
+}
+
+data class TranscriptEntry(
+    val id: String,
+    val isUser: Boolean,
+    val speaker: String,
+    val text: String,
+    val timestamp: String,
+)
+
 enum class CallPhase {
     IDLE,
     INCOMING,
@@ -115,9 +264,12 @@ data class LiveCallState(
     val assistantName: String = AppSettings.DEFAULT_ASSISTANT_NAME,
     val taskId: String? = null,
     val taskTitle: String? = null,
+    val isScheduledCall: Boolean = false,
     val durationSeconds: Long = 0L,
     val isMuted: Boolean = false,
     val isSpeakerOn: Boolean = true,
+    val audioRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
+    val availableRoutes: List<AudioOutputRoute> = listOf(AudioOutputRoute.SPEAKER, AudioOutputRoute.EARPIECE),
     val isUserSpeaking: Boolean = false,
     val isAssistantSpeaking: Boolean = false,
     val userAmplitude: Float = 0f,
@@ -125,4 +277,6 @@ data class LiveCallState(
     val statusLabel: String = "Listening",
     val liveCaption: String = "",
     val lastActionMessage: String? = null,
+    val transcript: List<TranscriptEntry> = emptyList(),
+    val postCallSummary: String? = null,
 )

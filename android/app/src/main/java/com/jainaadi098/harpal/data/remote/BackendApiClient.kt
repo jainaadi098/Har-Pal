@@ -1,11 +1,23 @@
 package com.jainaadi098.harpal.data.remote
 
 import com.jainaadi098.harpal.data.model.AppSettings
+import com.jainaadi098.harpal.data.model.DailyBriefingRequest
+import com.jainaadi098.harpal.data.model.DailyBriefingResponse
 import com.jainaadi098.harpal.data.model.DeviceSettingsPayload
+import com.jainaadi098.harpal.data.model.DocumentSummarizeRequest
+import com.jainaadi098.harpal.data.model.DocumentSummarizeResponse
 import com.jainaadi098.harpal.data.model.EmailIngestItem
 import com.jainaadi098.harpal.data.model.EmailIngestRequest
 import com.jainaadi098.harpal.data.model.EmailIngestResponse
+import com.jainaadi098.harpal.data.model.EmailReplyDraftRequest
+import com.jainaadi098.harpal.data.model.EmailReplyDraftResponse
+import com.jainaadi098.harpal.data.model.EmailSummarizeRequest
+import com.jainaadi098.harpal.data.model.EmailSummarizeResponse
+import com.jainaadi098.harpal.data.model.LiveSearchRequest
+import com.jainaadi098.harpal.data.model.LiveSearchResponse
 import com.jainaadi098.harpal.data.model.SnoozePayload
+import com.jainaadi098.harpal.data.model.StoredEmail
+import com.jainaadi098.harpal.data.model.TaskCreatePayload
 import com.jainaadi098.harpal.data.model.TaskItem
 import com.jainaadi098.harpal.data.model.TaskPatchPayload
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +122,54 @@ class BackendApiClient(
         }
     }
 
+    suspend fun createTask(
+        backendUrl: String,
+        payload: TaskCreatePayload,
+    ): Result<TaskItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = json.encodeToString(payload)
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/tasks")
+                .post(encoded.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<TaskItem>(resp.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun deleteTask(
+        backendUrl: String,
+        taskId: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/tasks/$taskId")
+                .delete()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 404) error("HTTP ${resp.code}")
+            }
+        }
+    }
+
+    suspend fun listEmails(
+        backendUrl: String,
+        limit: Int = 50,
+    ): Result<List<StoredEmail>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/emails?limit=$limit")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<List<StoredEmail>>(resp.body?.string().orEmpty())
+            }
+        }
+    }
+
     suspend fun ingestEmails(
         backendUrl: String,
         geminiApiKey: String,
@@ -125,6 +185,103 @@ class BackendApiClient(
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 json.decodeFromString<EmailIngestResponse>(resp.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun summarizeEmails(
+        backendUrl: String,
+        geminiApiKey: String,
+        emails: List<EmailIngestItem>,
+        language: String,
+    ): Result<EmailSummarizeResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(EmailSummarizeRequest(emails = emails, language = language))
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/emails/summarize")
+                .withGeminiApiKey(geminiApiKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<EmailSummarizeResponse>(resp.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun draftEmailReply(
+        backendUrl: String,
+        geminiApiKey: String,
+        request: EmailReplyDraftRequest,
+    ): Result<EmailReplyDraftResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(request)
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/emails/reply-draft")
+                .withGeminiApiKey(geminiApiKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<EmailReplyDraftResponse>(resp.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun liveSearch(
+        backendUrl: String,
+        geminiApiKey: String,
+        query: String,
+        language: String,
+    ): Result<LiveSearchResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(LiveSearchRequest(query = query, language = language))
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/assistant/search")
+                .withGeminiApiKey(geminiApiKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<LiveSearchResponse>(resp.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun generateBriefing(
+        backendUrl: String,
+        geminiApiKey: String,
+        request: DailyBriefingRequest,
+    ): Result<DailyBriefingResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(request)
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/assistant/briefing")
+                .withGeminiApiKey(geminiApiKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<DailyBriefingResponse>(resp.body?.string().orEmpty())
+            }
+        }
+    }
+
+    suspend fun summarizeDocument(
+        backendUrl: String,
+        geminiApiKey: String,
+        request: DocumentSummarizeRequest,
+    ): Result<DocumentSummarizeResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = json.encodeToString(request)
+            val req = Request.Builder()
+                .url("${baseUrl(backendUrl)}/api/documents/summarize")
+                .withGeminiApiKey(geminiApiKey)
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<DocumentSummarizeResponse>(resp.body?.string().orEmpty())
             }
         }
     }

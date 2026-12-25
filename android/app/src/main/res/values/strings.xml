@@ -5,4 +5,5 @@
     <string name="default_assistant_name">Har Pal</string>
     <string name="channel_calls_name">Incoming Calls</string>
     <string name="channel_calls_desc">High-priority full-screen assistant calls</string>
+    <string name="accessibility_service_desc">Optional screen reading and user-approved actions. Strictly blocked on banking, UPI, payment, note-taking apps, and password fields.</string>
 </resources>
