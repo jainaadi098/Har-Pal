@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Har Pal</string>
+    <string name="app_tagline">Har waqt aapke saath</string>
+    <string name="default_assistant_name">Har Pal</string>
+    <string name="channel_calls_name">Incoming Calls</string>
+    <string name="channel_calls_desc">High-priority full-screen assistant calls</string>
+</resources>

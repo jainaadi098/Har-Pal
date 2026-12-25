@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#000217</color>
+    <color name="bg_deep_slate">#0F172A</color>
+    <color name="surface_card">#1E293B</color>
+    <color name="accent_gold">#F4C272</color>
+    <color name="accent_teal">#48C9B0</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="call_answer">#22C55E</color>
+    <color name="call_decline">#EF4444</color>
+</resources>
