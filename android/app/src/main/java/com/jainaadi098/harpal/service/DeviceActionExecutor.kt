@@ -357,7 +357,7 @@ class DeviceActionExecutor(
                 putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
             }
             "capture", "click" -> Intent(MediaStore.ACTION_IMAGE_CAPTURE)
-            else -> Intent(MediaStore.ACTION_STILL_IMAGE_CAMERA)
+            else -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
         }.apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
